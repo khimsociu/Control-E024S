@@ -7,17 +7,7 @@
 #include "soc/soc.h"
 #include "soc/gpio_reg.h"
 #include "driver/gpio.h"
-
-// 1) Thông tin Wi-Fi
-const char wifissid[] = "toibingu";
-const char wifipass[] = "12345678";
-
-// 2) Thông tin dự án DTG IoT Hub
-const char projectid[] = "id";
-const char gwalias[]   = "gw01";
-const char mqttuser[]  = "username";
-const char mqttpass[]  = "password";
-const char clientid[]  = "clientid";
+#include "secrect.h"
 
 // 3) Định nghĩa chân phần cứng
 const int relay1pin = 4;   // Relay 1 (Kích HIGH trong 1s rồi về LOW)
@@ -25,7 +15,7 @@ const int relay2pin = 19;  // Relay 2 (Kích HIGH trong 1s rồi về LOW)
 const int sensorpin = 16;  // Cảm biến từ MC52 (NC) trên GPIO 16
 
 DtgWiFi dtg(projectid, gwalias, mqttuser, mqttpass, clientid);
- 
+
 // --- Quản lý xung relay ---
 unsigned long pulsetimer1 = 0;
 bool pulseactive1 = false;
@@ -34,34 +24,34 @@ bool pulseactive2 = false;
 const unsigned long pulsedurationms = 1000;
 int lastpinstate1 = LOW;
 int lastpinstate2 = LOW;
- 
+
 // --- Chống nhiễu cảm biến MC52 ---
 unsigned long lastsensortime = 0;
 const unsigned long sensordebouncems = 50;
 int lastconfirmedstate = -1;
- 
+
 // --- Gửi định kỳ ---
 unsigned long lastUplinkTime = 0;
 const unsigned long uplinkInterval = 5000;
- 
+
 // --- Chặn lệnh cũ từ Hub sau khi vừa kết nối ---
 bool wasConnected = false;
 unsigned long connectedAt = 0;
 const unsigned long ignoreAfterConnectMs = 5000;
 bool wasArmed = false;
- 
+
 // Doc gia tri thu vien DTG da ghi (thanh ghi output), ke ca khi chan dang o che do INPUT
 inline int latchLevel(int pin) {
   return (REG_READ(GPIO_OUT_REG) >> pin) & 1;
 }
- 
+
 // KHOA chan o LOW: thu vien co ghi gi cung khong ra duoc chan that
 void releasePin(int pin) {
-  digitalWrite(pin, LOW);
+  gpio_set_level((gpio_num_t)pin, 0);
   pinMode(pin, OUTPUT);
   gpio_hold_en((gpio_num_t)pin);
 }
- 
+
 // MO KHOA: xoa gia tri cu (van dang khoa) roi moi nha khoa, chan ra LOW sach
 void drivePin(int pin) {
   digitalWrite(pin, LOW);
@@ -69,34 +59,34 @@ void drivePin(int pin) {
   pinMode(pin, OUTPUT);
   digitalWrite(pin, LOW);
 }
- 
+
 void setup() {
   // Khoa 2 chan relay o LOW ngay lap tuc, truoc ca khi bat Wi-Fi
   releasePin(relay1pin);
   releasePin(relay2pin);
- 
+
   Serial.begin(115200);
   delay(300);
- 
+
   pinMode(sensorpin, INPUT_PULLUP);
- 
+
   dtg.setLogStream(&Serial);
   dtg.begin(wifissid, wifipass);
- 
+
   dtg.enableHubCmd();
   dtg.enablePlatformFeatures();
- 
+
   releasePin(relay1pin);
   releasePin(relay2pin);
- 
+
   lastconfirmedstate = digitalRead(sensorpin);
 }
- 
+
 void loop() {
   dtg.run();
- 
+
   unsigned long currentmillis = millis();
- 
+
   // ==========================================
   // THEO DÕI KẾT NỐI HUB
   // ==========================================
@@ -109,9 +99,9 @@ void loop() {
     Serial.println("[DTG] MAT KET NOI - khoa relay");
   }
   wasConnected = nowConnected;
- 
+
   bool relayArmed = nowConnected && (currentmillis - connectedAt >= ignoreAfterConnectMs);
- 
+
   // ==========================================
   // GỬI ĐỊNH KỲ TRẠNG THÁI CẢM BIẾN
   // ==========================================
@@ -120,7 +110,7 @@ void loop() {
     lastconfirmedstate = digitalRead(sensorpin);
     dtg.publish("sensorpin", (int)lastconfirmedstate);
   }
- 
+
   // ==========================================
   // RELAY 1 & 2
   // ==========================================
@@ -128,7 +118,7 @@ void loop() {
     // Ghi log neu thu vien DTG vua ghi lenh cu vao chan (de biet nguyen nhan)
     if (latchLevel(relay1pin)) Serial.println("[RELAY1] Bo qua lenh cu tu Hub");
     if (latchLevel(relay2pin)) Serial.println("[RELAY2] Bo qua lenh cu tu Hub");
- 
+
     // Giu 2 chan bi khoa o LOW (lam moi moi vong lap de chac chan)
     releasePin(relay1pin);
     releasePin(relay2pin);
@@ -147,7 +137,7 @@ void loop() {
       wasArmed = true;
       Serial.println("[RELAY] Da mo khoa - san sang nhan lenh");
     }
- 
+
     // ----- Relay 1 (xung 1s) -----
     if (pulseactive1) {
       if (currentmillis - pulsetimer1 >= pulsedurationms) {
@@ -163,7 +153,7 @@ void loop() {
       }
       lastpinstate1 = cur1;
     }
- 
+
     // ----- Relay 2 (xung 1s) -----
     if (pulseactive2) {
       if (currentmillis - pulsetimer2 >= pulsedurationms) {
@@ -180,21 +170,21 @@ void loop() {
       lastpinstate2 = cur2;
     }
   }
- 
+
   // ==========================================
   // CẢM BIẾN: PUBLISH NGAY KHI THAY ĐỔI
   // ==========================================
   int readingsensor = digitalRead(sensorpin);
- 
+
   if (readingsensor != lastconfirmedstate) {
     if (currentmillis - lastsensortime > sensordebouncems) {
       lastconfirmedstate = readingsensor;
       lastsensortime = currentmillis;
- 
+
       if (dtg.connected()) {
         dtg.publish("sensorpin", (int)lastconfirmedstate);
       }
- 
+
       Serial.print("[MC52] Trang thai thay doi: ");
       Serial.println(lastconfirmedstate);
     }
