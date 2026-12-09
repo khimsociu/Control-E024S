@@ -52,7 +52,9 @@ bool pulseactive1 = false;
 unsigned long pulsetimer2 = 0;
 bool pulseactive2 = false;
 const unsigned long pulsedurationms = 1000;
-
+int lastpinstate1 = LOW;
+int lastpinstate2 = LOW;
+ 
 // --- Chống nhiễu cảm biến MC52 ---
 unsigned long lastsensortime = 0;
 const unsigned long sensordebouncems = 50;
@@ -67,8 +69,8 @@ bool wasConnected = false;
 unsigned long connectedAt = 0;
 const unsigned long ignoreAfterConnectMs = 5000;
 bool wasArmed = false;
-
-// Doc gia tri thu vien DTG da ghi (thanh ghi output), ke ca khi chan dang bi khoa
+ 
+// Doc gia tri thu vien DTG da ghi (thanh ghi output), ke ca khi chan dang o che do INPUT
 inline int latchLevel(int pin) {
   return (REG_READ(GPIO_OUT_REG) >> pin) & 1;
 }
@@ -79,31 +81,13 @@ void releasePin(int pin) {
   pinMode(pin, OUTPUT);
   gpio_hold_en((gpio_num_t)pin);
 }
-
-// Xu ly 1 relay: chan that ra ngoai chi HIGH khi co LENH THAT tu Hub
-void handleRelay(int pin, const char *name, bool &active, unsigned long &start,
-                 bool armed, bool cfgSync, unsigned long now) {
-  if (active) {
-    if (now - start >= pulsedurationms) {
-      gpio_set_level((gpio_num_t)pin, 0);
-      gpio_hold_en((gpio_num_t)pin);
-      active = false;
-      Serial.printf("[%s] xung xong\n", name);
-    }
-    return;
-  }
-
-  if (latchLevel(pin)) {  // thu vien vua ghi HIGH vao chan
-    if (armed && !cfgSync) {
-      gpio_hold_dis((gpio_num_t)pin);  // nha khoa: chan that len HIGH
-      active = true;
-      start = now;
-      Serial.printf("[%s] LENH THAT - xung 1s\n", name);
-    } else {
-      gpio_set_level((gpio_num_t)pin, 0);  // chan van dang khoa LOW
-      Serial.printf("[%s] Bo qua lenh cu/cau hinh tu Hub\n", name);
-    }
-  }
+ 
+// MO KHOA: xoa gia tri cu (van dang khoa) roi moi nha khoa, chan ra LOW sach
+void drivePin(int pin) {
+  digitalWrite(pin, LOW);
+  gpio_hold_dis((gpio_num_t)pin);
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, LOW);
 }
 
 void setup() {
@@ -115,8 +99,8 @@ void setup() {
   delay(300);
 
   pinMode(sensorpin, INPUT_PULLUP);
-
-  dtg.setLogStream(&logTap);
+ 
+  dtg.setLogStream(&Serial);
   dtg.begin(wifissid, wifipass);
 
   dtg.enableHubCmd();
@@ -132,11 +116,7 @@ void loop() {
   dtg.run();
 
   unsigned long currentmillis = millis();
-
-  // Thu vien vua ap cau hinh (full_sync) trong dtg.run() o tren?
-  bool cfgSync = logTap.cfgSync;
-  logTap.cfgSync = false;
-
+ 
   // ==========================================
   // THEO DÕI KẾT NỐI HUB
   // ==========================================
@@ -151,11 +131,7 @@ void loop() {
   wasConnected = nowConnected;
 
   bool relayArmed = nowConnected && (currentmillis - connectedAt >= ignoreAfterConnectMs);
-  if (relayArmed && !wasArmed) {
-    Serial.println("[RELAY] Da mo khoa - san sang nhan lenh");
-  }
-  wasArmed = relayArmed;
-
+ 
   // ==========================================
   // GỬI ĐỊNH KỲ TRẠNG THÁI CẢM BIẾN
   // ==========================================
@@ -168,9 +144,63 @@ void loop() {
   // ==========================================
   // RELAY 1 & 2
   // ==========================================
-  handleRelay(relay1pin, "RELAY1", pulseactive1, pulsetimer1, relayArmed, cfgSync, currentmillis);
-  handleRelay(relay2pin, "RELAY2", pulseactive2, pulsetimer2, relayArmed, cfgSync, currentmillis);
-
+  if (!relayArmed) {
+    // Ghi log neu thu vien DTG vua ghi lenh cu vao chan (de biet nguyen nhan)
+    if (latchLevel(relay1pin)) Serial.println("[RELAY1] Bo qua lenh cu tu Hub");
+    if (latchLevel(relay2pin)) Serial.println("[RELAY2] Bo qua lenh cu tu Hub");
+ 
+    // Giu 2 chan bi khoa o LOW (lam moi moi vong lap de chac chan)
+    releasePin(relay1pin);
+    releasePin(relay2pin);
+    pulseactive1 = false;
+    pulseactive2 = false;
+    lastpinstate1 = LOW;
+    lastpinstate2 = LOW;
+    wasArmed = false;
+  } else {
+    // Vua mo khoa: chuyen 2 chan sang OUTPUT (gia tri dang la LOW)
+    if (!wasArmed) {
+      drivePin(relay1pin);
+      drivePin(relay2pin);
+      lastpinstate1 = LOW;
+      lastpinstate2 = LOW;
+      wasArmed = true;
+      Serial.println("[RELAY] Da mo khoa - san sang nhan lenh");
+    }
+ 
+    // ----- Relay 1 (xung 1s) -----
+    if (pulseactive1) {
+      if (currentmillis - pulsetimer1 >= pulsedurationms) {
+        digitalWrite(relay1pin, LOW);
+        pulseactive1 = false;
+        lastpinstate1 = LOW;
+      }
+    } else {
+      int cur1 = latchLevel(relay1pin);
+      if (cur1 == HIGH && lastpinstate1 == LOW) {
+        pulsetimer1 = currentmillis;
+        pulseactive1 = true;
+      }
+      lastpinstate1 = cur1;
+    }
+ 
+    // ----- Relay 2 (xung 1s) -----
+    if (pulseactive2) {
+      if (currentmillis - pulsetimer2 >= pulsedurationms) {
+        digitalWrite(relay2pin, LOW);
+        pulseactive2 = false;
+        lastpinstate2 = LOW;
+      }
+    } else {
+      int cur2 = latchLevel(relay2pin);
+      if (cur2 == HIGH && lastpinstate2 == LOW) {
+        pulsetimer2 = currentmillis;
+        pulseactive2 = true;
+      }
+      lastpinstate2 = cur2;
+    }
+  }
+ 
   // ==========================================
   // CẢM BIẾN: PUBLISH NGAY KHI THAY ĐỔI
   // ==========================================
